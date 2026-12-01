@@ -13,6 +13,15 @@ const BASE_URL = (
 ).replace(/\/+$/, '');
 const DATA_FILE = path.join(process.cwd(), 'quotex_otc_data.csv');
 
+// Map frontend pair names to exact Quantex API symbols where Quotex uses inverted quotes
+const UPSTREAM_PAIR_ALIASES: Record<string, string> = {
+  USDBRL_otc: 'BRLUSD_otc',
+};
+
+function getUpstreamSymbol(symbol: string): string {
+  return UPSTREAM_PAIR_ALIASES[symbol] || symbol;
+}
+
 interface Candle {
   timestamp: number;
   open: number;
@@ -39,7 +48,8 @@ const PAIR_CONFIGS: Record<string, { basePrice: number; pipSize: number }> = {
   USDJPY_otc: { basePrice: 152.450, pipSize: 0.015 },
   AUDCAD_otc: { basePrice: 0.91240, pipSize: 0.00011 },
   USDINR_otc: { basePrice: 84.0850, pipSize: 0.0080 },
-  USDBRL_otc: { basePrice: 5.76400, pipSize: 0.00120 },
+  USDBRL_otc: { basePrice: 0.17700, pipSize: 0.00010 },
+  BRLUSD_otc: { basePrice: 0.17700, pipSize: 0.00010 },
   EURGBP_otc: { basePrice: 0.83860, pipSize: 0.00009 },
   NZDUSD_otc: { basePrice: 0.59820, pipSize: 0.00011 },
 };
@@ -121,17 +131,18 @@ async function fetchLiveCandles(
   tf: string,
   limit: number
 ): Promise<
-  | { ok: true; candles: Candle[]; payout: number | null; rawPayload: any }
-  | { ok: false; reason: string }
+  | { ok: true; candles: Candle[]; payout: number | null; rawPayload: any; upstreamSymbol: string }
+  | { ok: false; reason: string; upstreamSymbol: string }
 > {
+  const upstreamSymbol = getUpstreamSymbol(symbol);
   if (!API_KEY) {
     console.error('[QUANTEX] Missing QUANTEX_API_KEY in Render Environment');
-    return { ok: false, reason: 'missing_api_key' };
+    return { ok: false, reason: 'missing_api_key', upstreamSymbol };
   }
 
   const upstreamUrl = new URL(`${BASE_URL}/candles`);
   upstreamUrl.searchParams.set('broker', 'quotex');
-  upstreamUrl.searchParams.set('pair', symbol);
+  upstreamUrl.searchParams.set('pair', upstreamSymbol);
   upstreamUrl.searchParams.set('tf', tf);
   upstreamUrl.searchParams.set('limit', String(limit));
   upstreamUrl.searchParams.set('api_key', API_KEY);
@@ -150,8 +161,8 @@ async function fetchLiveCandles(
     try {
       payload = JSON.parse(text);
     } catch {
-      console.error(`[QUANTEX] Non-JSON response (${symbol}): HTTP ${upstreamRes.status}`);
-      return { ok: false, reason: `invalid_json_http_${upstreamRes.status}` };
+      console.error(`[QUANTEX] Non-JSON response (${upstreamSymbol}): HTTP ${upstreamRes.status}`);
+      return { ok: false, reason: `invalid_json_http_${upstreamRes.status}`, upstreamSymbol };
     }
 
     if (!upstreamRes.ok || payload?.ok === false) {
@@ -160,20 +171,20 @@ async function fetchLiveCandles(
         payload?.error?.message ||
         payload?.error ||
         `http_${upstreamRes.status}`;
-      console.error(`[QUANTEX] Upstream error (${symbol}):`, reason);
-      return { ok: false, reason: String(reason) };
+      console.error(`[QUANTEX] Upstream error (${upstreamSymbol}):`, reason);
+      return { ok: false, reason: String(reason), upstreamSymbol };
     }
 
     const { candles, payout } = normalizeQuantexCandles(payload);
     if (candles.length === 0) {
-      return { ok: false, reason: 'empty_candles' };
+      return { ok: false, reason: 'empty_candles', upstreamSymbol };
     }
 
-    return { ok: true, candles, payout, rawPayload: payload };
+    return { ok: true, candles, payout, rawPayload: payload, upstreamSymbol };
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'network_error';
-    console.error(`[QUANTEX] Fetch failed (${symbol}):`, reason);
-    return { ok: false, reason };
+    console.error(`[QUANTEX] Fetch failed (${upstreamSymbol}):`, reason);
+    return { ok: false, reason, upstreamSymbol };
   }
 }
 
@@ -314,6 +325,7 @@ async function startServer() {
         has_api_key: Boolean(API_KEY),
         base_url: BASE_URL,
         pair,
+        upstream_pair: result.upstreamSymbol,
         reason: result.reason,
       });
     }
@@ -322,6 +334,7 @@ async function startServer() {
       has_api_key: Boolean(API_KEY),
       base_url: BASE_URL,
       pair,
+      upstream_pair: result.upstreamSymbol,
       candles_count: result.candles.length,
       payout: result.payout,
       latest_candle: result.candles[result.candles.length - 1],
@@ -342,6 +355,7 @@ async function startServer() {
         source: 'quantex_live',
         broker: 'quotex',
         pair: symbol,
+        upstream_pair: live.upstreamSymbol,
         tf,
         limit,
         payout: live.payout,
@@ -390,6 +404,7 @@ async function startServer() {
   // 2. Real-Time SSE Tick Stream Proxy (/api/stream/ticks)
   app.get('/api/stream/ticks', async (req, res) => {
     const symbol = String(req.query.pairs || req.query.pair || 'EURUSD_otc');
+    const upstreamSymbol = getUpstreamSymbol(symbol);
     const mode = String(req.query.mode || 'auto');
 
     res.setHeader('Content-Type', 'text/event-stream');
@@ -407,7 +422,7 @@ async function startServer() {
       try {
         const upstreamStreamUrl = new URL(`${BASE_URL}/stream/ticks`);
         upstreamStreamUrl.searchParams.set('broker', 'quotex');
-        upstreamStreamUrl.searchParams.set('pairs', symbol);
+        upstreamStreamUrl.searchParams.set('pairs', upstreamSymbol);
         upstreamStreamUrl.searchParams.set('api_key', API_KEY);
 
         const controller = new AbortController();
