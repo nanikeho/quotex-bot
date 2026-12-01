@@ -1,0 +1,6 @@
+{
+  "name": "Quantex OTC Live Analyzer",
+  "description": "Real-time M1 OTC candlestick aggregator and quantitative signal analyzer using lag-1 autocorrelation, wick rejection sentiment, and normalized momentum.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
