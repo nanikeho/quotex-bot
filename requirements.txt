@@ -1,6 +1,0 @@
-pyTelegramBotAPI
-pandas
-pandas-ta
-flask
-requests
-Pillow
